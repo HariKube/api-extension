@@ -8,7 +8,7 @@ By default it runs as an Aggregation API registered in Kubernetes API, but setti
 
 ## Endpoints
 
-> Examples below now show `kubectl harikube ...` first, while keeping the original native and raw forms where they are useful for custom client implementations; install the plugin from [`HariKube/krew-harikube`](https://github.com/HariKube/krew-harikube) before trying the plugin commands.
+> Examples below use native `kubectl create -f -` for the primary format, which works directly with the Kubernetes API. For custom client implementations that need direct HTTP access, the `kubectl --raw` API equivalent is shown as an alternative.
 
 ### Count
 
@@ -60,10 +60,41 @@ kubectl get --raw "/apis/apiserver.api-extension.harikube.info/v1/namespaces/def
 Executes multiple resource mutations as a single logical unit so applications can coordinate related creates, updates, and deletes together. This gives Kubernetes-backed workloads a safer primitive for multi-object state changes such as payments, provisioning, and workflow transitions.
 
 ```bash
-# Plugin form
-cat <<EOF | kubectl harikube create -f -
-# Raw API equivalent for custom clients:
-# cat <<EOF | kubectl create --raw "/apis/apiserver.api-extension.harikube.info/namespaces/default/transactionrequests" -f -
+kubectl create -f - <<'EOF'
+apiVersion: apiserver.api-extension.harikube.info
+kind: TransactionRequest
+metadata:
+  name: make-payment-XXX
+spec:
+  create:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: user-payment-AAA
+  update:
+  - apiVersion: v1
+    kind: Secret
+    metadata:
+      name: wallet-AAA
+      resourceVersion: "6"
+  - apiVersion: v1
+    kind: Secret
+    metadata:
+      name: wallet-BBB
+      resourceVersion: "2"
+  delete:
+  - apiVersion: v1
+    kind: Secret
+    metadata:
+      name: token-BBB
+      resourceVersion: "9"
+EOF
+```
+
+#### Custom client using --raw API
+
+```bash
+kubectl create --raw "/apis/apiserver.api-extension.harikube.info/namespaces/default/transactionrequests" -f - <<'EOF'
 apiVersion: apiserver.api-extension.harikube.info
 kind: TransactionRequest
 metadata:
@@ -101,10 +132,42 @@ EOF
 Runs a Laya-compatible `systemOne` decision request through a colocated sidecar and returns the model answers as a Kubernetes-style response object. This is useful for ticket routing, urgency scoring, fraud/risk checks, and other low-latency application decisions that can be expressed as structured state plus typed questions.
 
 ```bash
-# Plugin form
-cat <<EOF | kubectl harikube create -f -
-# Raw API equivalent for custom clients:
-# cat <<EOF | kubectl create --raw "/apis/apiserver.api-extension.harikube.info/v1/namespaces/default/decisionrequests" -f -
+kubectl create -f - -o json <<'EOF'
+apiVersion: apiserver.api-extension.harikube.info/v1
+kind: DecisionRequest
+metadata:
+  name: refund-triage
+  namespace: default
+spec:
+  state:
+    subject: Refund not received
+    body: I cancelled two weeks ago and still have no refund.
+  questions:
+    department:
+      type: choice
+      instructions: Which team should handle this ticket?
+      criteria:
+        billing: payments refunds invoices disputes
+        support: product help and bugs
+        sales: new purchases
+    urgency:
+      type: score
+      instructions: How urgent is this ticket?
+      criteria:
+      - not urgent
+      - somewhat urgent
+      - urgent
+      - critical
+    churn_risk:
+      type: noul
+      instructions: Is the customer likely to cancel or dispute?
+EOF
+```
+
+#### Custom client using --raw API
+
+```bash
+kubectl create --raw "/apis/apiserver.api-extension.harikube.info/v1/namespaces/default/decisionrequests" -f - <<'EOF'
 apiVersion: apiserver.api-extension.harikube.info/v1
 kind: DecisionRequest
 metadata:
@@ -223,10 +286,7 @@ Proposed endpoints should follow the same Kubernetes-friendly pattern: standard 
 Checks whether at least one object matches the target criteria, allowing clients to make fast presence checks without fetching full lists. This is useful for idempotency checks, conditional flows, and readiness logic.
 
 ```bash
-# Plugin form
-cat <<EOF | kubectl harikube create -f -
-# Raw API equivalent for custom clients:
-# cat <<EOF | kubectl create --raw "/apis/apiserver.api-extension.harikube.info/namespaces/default/existsrequests" -f -
+kubectl create -f - <<'EOF'
 apiVersion: apiserver.api-extension.harikube.info
 kind: ExistsRequest
 metadata:
@@ -244,8 +304,30 @@ spec:
         app: payments
 EOF
 
-kubectl harikube get existsrequests wallet-AAA -n default -o jsonpath='{.status.exists}'
+# Check the result
 kubectl get existsrequests wallet-AAA -n default -o jsonpath='{.status.exists}'
+```
+
+#### Custom client using --raw API
+
+```bash
+kubectl create --raw "/apis/apiserver.api-extension.harikube.info/namespaces/default/existsrequests" -f - <<'EOF'
+apiVersion: apiserver.api-extension.harikube.info
+kind: ExistsRequest
+metadata:
+  name: wallet-AAA
+spec:
+  resource:
+    apiVersion: v1
+    kind: Secret
+    namespace: default
+  filters:
+    names:
+    - wallet-AAA
+    labelSelector:
+      matchLabels:
+        app: payments
+EOF
 ```
 
 ### Query
@@ -253,10 +335,44 @@ kubectl get existsrequests wallet-AAA -n default -o jsonpath='{.status.exists}'
 Provides a general read API for application-style lookups over Kubernetes resources. It should be the main endpoint for combining native label selectors, native field selectors, Kiine-specific expressions, projection, ordering, pagination, grouping, count-style queries, distinct queries, and future query operators in a single structured request.
 
 ```bash
-# Plugin form
-cat <<EOF | kubectl harikube create -f -
-# Raw API equivalent for custom clients:
-# cat <<EOF | kubectl create --raw "/apis/apiserver.api-extension.harikube.info/namespaces/default/queryrequests" -f -
+kubectl create -f - <<'EOF'
+apiVersion: apiserver.api-extension.harikube.info
+kind: QueryRequest
+metadata:
+  name: running-api-pods
+spec:
+  resource:
+    apiVersion: v1
+    kind: Pod
+    namespace: default
+  filters:
+    objectSelect:
+    - expression: ABS(LENGTH(value) - LENGTH(prevValue)) AS diff
+    objectWhere:
+    - expression: uid != ?
+      params:
+      - f47ac10b-58cc-4372-a567-0e02b2c3d479
+    label:
+    - expression: key NOT LIKE '%?%'
+      params:
+      - foo
+    fieldSelector:
+    - expression: metadata.name = ?
+      params:
+      - buzz
+#  distinct: ''
+#  groupBy: ''
+  orderBy: 'createRevision DESC'
+  limit: 50
+  offset: 0
+  having: diff > 10
+EOF
+```
+
+#### Custom client using --raw API
+
+```bash
+kubectl create --raw "/apis/apiserver.api-extension.harikube.info/namespaces/default/queryrequests" -f - <<'EOF'
 apiVersion: apiserver.api-extension.harikube.info
 kind: QueryRequest
 metadata:
