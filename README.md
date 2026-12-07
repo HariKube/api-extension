@@ -277,6 +277,10 @@ The Laya cache is mounted from a PersistentVolumeClaim so model downloads surviv
 
 To switch to the real Laya runtime, set `provider: laya` and optionally create the `api-extension-decision-maker-secrets` secret with `hf-token` when pulling model assets from a private or rate-limited Hugging Face repository.
 
+## Observability
+
+Logging and metrics (Prometheus) are documented in [docs/metrics.md](docs/metrics.md).
+
 ## Future Endpoints
 
 Proposed endpoints should follow the same Kubernetes-friendly pattern: standard selectors can stay in native request fields when possible, and any non-standard input should be encapsulated in a request resource instead of custom CLI flags. For read-oriented APIs, a shared request shape is recommended so the same endpoint family can combine Kubernetes-native selectors, Kiine-specific expressions, pagination, ordering, projection, and grouping in a predictable way.

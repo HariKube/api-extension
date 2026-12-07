@@ -65,6 +65,12 @@ func getQueryHandler(authClient *authorizationclientv1.AuthorizationV1Client, ha
 		},
 		CustomResource: &kaf.CustomResource{
 			CreateHandler: func(namespace, name string, w http.ResponseWriter, r *http.Request) {
+				start := time.Now()
+				statusCode := http.StatusCreated
+				defer func() {
+					observeRequest("query", "create", statusCode, start)
+				}()
+
 				ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 				defer cancel()
 
@@ -75,9 +81,13 @@ func getQueryHandler(authClient *authorizationclientv1.AuthorizationV1Client, ha
 						Group:     Group,
 						Resource:  "queries",
 					}, r.Header); err != nil {
+					statusCode = http.StatusNotFound
+					queryLogger.Info("query authorization check failed", "namespace", namespace, "error", err)
 					http.Error(w, "resource not found", http.StatusNotFound)
 					return
 				} else if !result.Status.Allowed {
+					statusCode = http.StatusForbidden
+					queryLogger.Info("query authorization denied", "namespace", namespace)
 					http.Error(w, "resource forbidden", http.StatusForbidden)
 					return
 				}
@@ -85,17 +95,24 @@ func getQueryHandler(authClient *authorizationclientv1.AuthorizationV1Client, ha
 				body, status, msg, err := parseQueryRequestBody(r)
 				if status != 0 {
 					// parseQueryRequestBody already gives the correct HTTP status and message
+					statusCode = status
 					http.Error(w, msg, status)
 					return
 				}
 				if err != nil {
+					statusCode = http.StatusBadRequest
 					http.Error(w, err.Error(), http.StatusBadRequest)
 					return
 				}
 
 				// store in etcd (key naming mirrors transactionKey)
 				key := "queries/" + name
-				if _, err := putQuery(ctx, harikubeClient, key, string(body)); err != nil {
+				backendStart := time.Now()
+				_, err = putQuery(ctx, harikubeClient, key, string(body))
+				observeBackend("harikube", "put", err, backendStart)
+				if err != nil {
+					statusCode = http.StatusInternalServerError
+					queryLogger.Error(err, "query store failed", "key", key, "namespace", namespace)
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 					return
 				}

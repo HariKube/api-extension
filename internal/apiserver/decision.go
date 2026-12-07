@@ -76,6 +76,10 @@ func getDecisionHandler(config decisionHandlerConfig) *kaf.APIKind {
 	}
 
 	// small helpers extracted to reduce nesting while preserving behavior
+	// statusCode is shared with the CreateHandler below so request metrics
+	// record the HTTP status produced by these helpers.
+	statusCode := http.StatusCreated
+
 	authorize := func(ctx context.Context, headers http.Header, namespace string, w http.ResponseWriter) bool {
 		if result, err := config.authorize(ctx,
 			&authorizationv1.ResourceAttributes{
@@ -84,9 +88,13 @@ func getDecisionHandler(config decisionHandlerConfig) *kaf.APIKind {
 				Group:     Group,
 				Resource:  "decisionrequests",
 			}, headers); err != nil {
+			decisionLogger.Info("decision authorization check failed", "namespace", namespace, "error", err)
+			statusCode = http.StatusNotFound
 			http.Error(w, "resource not found", http.StatusNotFound)
 			return false
 		} else if !result.Status.Allowed {
+			decisionLogger.Info("decision authorization denied", "namespace", namespace)
+			statusCode = http.StatusForbidden
 			http.Error(w, "resource forbidden", http.StatusForbidden)
 			return false
 		}
@@ -96,15 +104,18 @@ func getDecisionHandler(config decisionHandlerConfig) *kaf.APIKind {
 	readAndDecode := func(r *http.Request, w http.ResponseWriter) (*decisionRequest, bool) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
+			statusCode = http.StatusBadRequest
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return nil, false
 		}
 		if len(strings.TrimSpace(string(body))) == 0 {
+			statusCode = http.StatusBadRequest
 			http.Error(w, "empty body", http.StatusBadRequest)
 			return nil, false
 		}
 		request, err := decodeDecisionRequest(body)
 		if err != nil {
+			statusCode = http.StatusBadRequest
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return nil, false
 		}
@@ -117,6 +128,7 @@ func getDecisionHandler(config decisionHandlerConfig) *kaf.APIKind {
 			requestNamespace = transactionRequestNamespace(r.URL.Path)
 		}
 		if request.Namespace != "" && requestNamespace != "" && request.Namespace != requestNamespace {
+			statusCode = http.StatusBadRequest
 			http.Error(w, "metadata.namespace does not match request namespace", http.StatusBadRequest)
 			return "", "", false
 		}
@@ -136,11 +148,14 @@ func getDecisionHandler(config decisionHandlerConfig) *kaf.APIKind {
 	}
 
 	callAndWrite := func(ctx context.Context, endpoint, decisionName, requestNamespace string, request *decisionRequest, w http.ResponseWriter, r *http.Request) {
+		backendStart := time.Now()
 		response, err := invokeDecisionMaker(ctx, endpoint, &decisionSystemOneRequest{
 			State:     request.State,
 			Questions: request.Questions,
 		})
+		observeBackend("decision_maker", "invoke", err, backendStart)
 		if err != nil {
+			statusCode = http.StatusBadGateway
 			decisionLogger.Error(err, "decision maker call failed", "endpoint", endpoint, "name", decisionName, "namespace", requestNamespace)
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
@@ -176,6 +191,12 @@ func getDecisionHandler(config decisionHandlerConfig) *kaf.APIKind {
 		},
 		CustomResource: &kaf.CustomResource{
 			CreateHandler: func(namespace, name string, w http.ResponseWriter, r *http.Request) {
+				start := time.Now()
+				statusCode = http.StatusCreated
+				defer func() {
+					observeRequest("decision", "create", statusCode, start)
+				}()
+
 				ctx, cancel := context.WithTimeout(r.Context(), config.decisionMakerTimeout)
 				defer cancel()
 

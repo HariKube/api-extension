@@ -45,6 +45,12 @@ func getCountHandler(authClient *authorizationclientv1.AuthorizationV1Client, ha
 		},
 		CustomResource: &kaf.CustomResource{
 			ListHandler: func(namespace, name string, w http.ResponseWriter, r *http.Request) {
+				start := time.Now()
+				statusCode := http.StatusOK
+				defer func() {
+					observeRequest("count", "list", statusCode, start)
+				}()
+
 				query := r.URL.Query()
 
 				fieldSelectors := strings.Split(query.Get("fieldSelector"), ",")
@@ -71,10 +77,12 @@ func getCountHandler(authClient *authorizationclientv1.AuthorizationV1Client, ha
 					}
 				}
 				if apiVersion == "" {
+					statusCode = http.StatusBadRequest
 					http.Error(w, "missing apiVersion", http.StatusBadRequest)
 
 					return
 				} else if kind == "" {
+					statusCode = http.StatusBadRequest
 					http.Error(w, "missing kind", http.StatusBadRequest)
 
 					return
@@ -100,10 +108,12 @@ func getCountHandler(authClient *authorizationclientv1.AuthorizationV1Client, ha
 				// resolve the RESTMapping first so we use the mapping-derived group/version/resource
 				resource, err := countGetResource(gvk, mapper)
 				if err != nil {
+					statusCode = http.StatusInternalServerError
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 
 					return
 				} else if resource == nil {
+					statusCode = http.StatusNotFound
 					http.Error(w, "resource not found", http.StatusNotFound)
 
 					return
@@ -120,10 +130,12 @@ func getCountHandler(authClient *authorizationclientv1.AuthorizationV1Client, ha
 						Version:   resource.Resource.Version,
 						Resource:  resource.Resource.Resource,
 					}, r.Header); err != nil {
+					statusCode = http.StatusNotFound
 					http.Error(w, "resource not found", http.StatusNotFound)
 
 					return
 				} else if !result.Status.Allowed {
+					statusCode = http.StatusForbidden
 					http.Error(w, "resource forbidden", http.StatusForbidden)
 
 					return
@@ -137,6 +149,7 @@ func getCountHandler(authClient *authorizationclientv1.AuthorizationV1Client, ha
 
 				prefix, err := etcdKeyForGroupVersionKind(alignedGVK, namespace, resource, coreResourcesMap)
 				if err != nil {
+					statusCode = http.StatusInternalServerError
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 
 					return
@@ -172,13 +185,17 @@ func getCountHandler(authClient *authorizationclientv1.AuthorizationV1Client, ha
 					opts = append(opts, clientv3.WithFieldSelector(fieldSelector))
 				}
 
+				backendStart := time.Now()
 				countResp, err := countGet(ctx, harikubeClient, prefix, opts...)
+				observeBackend("harikube", "count", err, backendStart)
 				if err != nil {
+					statusCode = http.StatusInternalServerError
 					countLogger.Error(err, "countGet failed", "prefix", prefix, "rawLabelSelector", ls, "parsedFieldSelector", fieldSelector, "hasLabelSelector", hasLabelSelector, "hasFieldSelector", hasFieldSelector)
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 
 					return
 				} else if countResp == nil {
+					statusCode = http.StatusNotFound
 					countLogger.Info("countGet returned nil response", "prefix", prefix, "rawLabelSelector", ls, "parsedFieldSelector", fieldSelector, "hasLabelSelector", hasLabelSelector, "hasFieldSelector", hasFieldSelector)
 					http.Error(w, "prefix not found", http.StatusNotFound)
 
@@ -222,6 +239,7 @@ func getCountHandler(authClient *authorizationclientv1.AuthorizationV1Client, ha
 
 				container, ok, err := tableResponse(contentDetails, resp.ResourceVersion, columns, cells, &resp)
 				if err != nil {
+					statusCode = http.StatusInternalServerError
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 
 					return

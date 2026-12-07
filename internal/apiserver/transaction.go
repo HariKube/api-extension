@@ -204,20 +204,30 @@ func getTransactionHandler(authClient *authorizationclientv1.AuthorizationV1Clie
 		},
 		CustomResource: &kaf.CustomResource{
 			CreateHandler: func(namespace, name string, w http.ResponseWriter, r *http.Request) {
+				start := time.Now()
+				statusCode := http.StatusCreated
+				defer func() {
+					observeRequest("transaction", "create", statusCode, start)
+				}()
+
 				ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 				defer cancel()
 
 				transaction, requestNamespace, status, msg, err := parseTransactionAndNamespace(r, namespace)
 				if status != 0 {
+					statusCode = status
 					http.Error(w, msg, status)
 					return
 				}
 				if err != nil {
+					statusCode = http.StatusBadRequest
 					http.Error(w, err.Error(), http.StatusBadRequest)
 					return
 				}
 
 				if err := transactionAuthorizeAll(ctx, authClient, r.Header, transaction, requestNamespace, mapper); err != nil {
+					transactionLogger.Info("transaction authorization failed", "namespace", requestNamespace, "error", err)
+					statusCode = http.StatusForbidden
 					http.Error(w, "resource forbidden", http.StatusForbidden)
 					return
 				}
@@ -236,6 +246,7 @@ func getTransactionHandler(authClient *authorizationclientv1.AuthorizationV1Clie
 				for _, group := range operations {
 					for _, entry := range group.items {
 						if err := transactionResourceMap(ctx, authClient, resources, entry, requestNamespace, group.op, coreResourcesMap, mapper); err != nil {
+							statusCode = http.StatusBadRequest
 							http.Error(w, err.Error(), http.StatusBadRequest)
 							return
 						}
@@ -243,6 +254,7 @@ func getTransactionHandler(authClient *authorizationclientv1.AuthorizationV1Clie
 				}
 
 				if len(resources) == 0 {
+					statusCode = http.StatusBadRequest
 					http.Error(w, "empty transaction spec", http.StatusBadRequest)
 					return
 				}
@@ -258,14 +270,22 @@ func getTransactionHandler(authClient *authorizationclientv1.AuthorizationV1Clie
 				logger := transactionLogger.WithValues("namespace", requestNamespace, "name", txnName, "operations", len(resources))
 				logger.Info("Creating transaction")
 
+				backendStart := time.Now()
 				commitResp, err := transactionCommit(ctx, harikubeClient, requestNamespace, txnName, resources)
+				observeBackend("harikube", "commit", err, backendStart)
 				if err != nil {
+					statusCode = http.StatusInternalServerError
+					logger.Error(err, "transaction commit failed")
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 					return
 				} else if commitResp == nil {
+					statusCode = http.StatusInternalServerError
+					logger.Info("transaction commit returned nil response")
 					http.Error(w, "transaction not stored", http.StatusInternalServerError)
 					return
 				} else if !commitResp.Succeeded {
+					statusCode = http.StatusInternalServerError
+					logger.Info("transaction commit did not succeed")
 					http.Error(w, "transaction failed", http.StatusInternalServerError)
 					return
 				}
@@ -303,6 +323,7 @@ func getTransactionHandler(authClient *authorizationclientv1.AuthorizationV1Clie
 
 				container, ok, err := tableResponse(contentDetails, resp.ResourceVersion, columns, cells, &resp)
 				if err != nil {
+					statusCode = http.StatusInternalServerError
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 					return
 				}

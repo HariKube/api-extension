@@ -7,4 +7,4 @@ kind: Kustomization
 images:
 - name: controller
   newName: harikube/api-extension
-  newTag: rc-v1.0.0-5-d1a58
+  newTag: rc-v1.0.0-5-ff597

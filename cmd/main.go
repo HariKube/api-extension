@@ -138,12 +138,17 @@ func main() {
 		"The timeout used for decision maker requests.",
 	)
 	opts := zap.Options{
-		Development: true,
+		Development: false,
 	}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	// setupLog must be (re)initialized after ctrl.SetLogger: the logger it
+	// captured at package init time was a null logger, so anything logged
+	// before SetLogger would be silently dropped.
+	setupLog = ctrl.Log.WithName("setup")
 
 	harikubeUrls = strings.TrimSpace(harikubeUrls)
 	setupLog.Info("HariKube", "urls", harikubeUrls)
