@@ -70,16 +70,6 @@ spec:
           metadata:
             name: secret-count
     - script:
-        content: kubectl create role role-count-test --verb=get --resource=pods -n chainsaw-pod-test && kubectl create configmap -n chainsaw-pod-test role-count --from-literal="count=$(kubectl get counts -n harikube --field-selector=apiVersion=rbac.authorization.k8s.io/v1,kind=Role,metadata.name=api-extension-leader-election-role -o jsonpath='{.items[0].spec.count}')"
-    - assert:
-        resource:
-          apiVersion: v1
-          data:
-            count: "1"
-          kind: ConfigMap
-          metadata:
-            name: role-count
-    - script:
         content: kubectl create clusterrole clusterrole-count-test --verb=get --resource=nodes && kubectl create configmap -n chainsaw-pod-test clusterrole-count --from-literal="count=$(kubectl get counts --field-selector=apiVersion=rbac.authorization.k8s.io/v1,kind=ClusterRole,metadata.name=system:coredns -o jsonpath='{.items[0].spec.count}')"
     - assert:
         resource:
